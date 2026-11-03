@@ -1,0 +1,13 @@
+loan_id,borrower,sector,facility,hold,senior_ahead,entry_date,entry_price,spread_bp,floor_pct,maturity,amort_pct,call_schedule,ev_multiple,repaid_on,repaid_price
+L01,Alder Analytics,Software,400,30,0,2024-02-15,98.5,575,0.75,2030-02-15,1.0,2024-02-15:102;2025-02-15:101;2026-02-15:100,12.0,2025-09-15,101.0
+L02,Birchwood Dental Partners,Healthcare services,300,25,0,2024-01-10,99.0,600,1.0,2030-01-10,1.0,2024-01-10:102;2025-01-10:101;2026-01-10:100,10.0,,
+L03,Cedar Fleet Services,Business services,250,20,0,2024-03-20,99.0,550,0.75,2030-03-20,1.0,2024-03-20:101;2025-03-20:100,9.5,,
+L04,Dunmore Packaging,Industrials,350,25,0,2024-06-12,98.75,525,0.75,2030-06-12,1.0,2024-06-12:102;2025-06-12:101;2026-06-12:100,9.0,,
+L05,Elmstead Insurance Brokers,Insurance services,500,35,0,2024-04-25,99.25,500,0.75,2031-04-25,1.0,2024-04-25:101;2025-04-25:100,13.0,,
+L06,Fernhill Home Goods,Consumer products,250,25,20,2024-07-18,98.5,600,1.0,2030-07-18,1.0,2024-07-18:102;2025-07-18:101;2026-07-18:100,7.0,,
+L07,Glenwood Labs,Testing and inspection,300,25,0,2024-09-10,99.0,525,0.75,2030-09-10,1.0,2024-09-10:101;2025-09-10:100,11.0,,
+L08,Hawthorn Logistics,Transportation,275,20,0,2024-11-14,99.0,550,0.75,2030-11-14,1.0,2024-11-14:102;2025-11-14:101;2026-11-14:100,8.0,,
+L09,Ivy Lane Veterinary,Healthcare services,325,25,0,2025-01-22,99.0,525,0.75,2031-01-22,1.0,2025-01-22:101;2026-01-22:100,11.5,,
+L10,Juniper Payroll,Software,450,30,0,2025-03-12,99.0,500,0.75,2031-03-12,1.0,2025-03-12:102;2026-03-12:101;2027-03-12:100,14.0,,
+L11,Kestrel Aerospace Components,Aerospace and defense,225,20,0,2025-05-08,98.5,550,0.75,2031-05-08,1.0,2025-05-08:102;2026-05-08:101;2027-05-08:100,11.0,,
+L12,Larch Water Services,Environmental services,300,25,0,2025-06-18,99.25,500,0.75,2031-06-18,1.0,2025-06-18:101;2026-06-18:100,12.0,,
