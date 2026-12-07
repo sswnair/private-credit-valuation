@@ -1,15 +1,16 @@
-import io
+import pathlib
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from private_credit import cli
+from private_credit import sec
 from private_credit.data import (
-    MARKET_COLUMNS, combine_market, load_book, market_on, parse_fred_csv, read_loans, validate_book, validate_market,
+    MARKET_COLUMNS, build_dataset, combine_market, last_published, load_schedules, market_on, parse_fred_csv,
 )
 
-from conftest import moving_market
+from conftest import LOANS, fund_table, moving_market, schedule
 
 
 def test_fred_csv_with_gaps():
@@ -47,48 +48,7 @@ def test_market_on_takes_the_last_day_on_or_before():
         market_on(market, "2020-01-01")
 
 
-def test_the_loan_book_is_valid():
-    loans, borrowers = load_book()
-    assert len(loans) == 12 and loans["loan_id"].is_unique
-    assert set(borrowers["loan_id"]) == set(loans["loan_id"])
-
-
-def test_bad_loan_books_are_refused():
-    loans, borrowers = load_book()
-    broken = loans.copy()
-    broken.loc[1, "loan_id"] = broken.loc[0, "loan_id"]
-    with pytest.raises(ValueError, match="twice"):
-        validate_book(broken, borrowers)
-    broken = loans.copy()
-    broken.loc[0, "hold"] = broken.loc[0, "facility"] + 1
-    with pytest.raises(ValueError, match="hold"):
-        validate_book(broken, borrowers)
-    broken = borrowers.copy()
-    broken.loc[0, "ebitda"] = -1
-    with pytest.raises(ValueError, match="EBITDA"):
-        validate_book(loans, broken)
-    late = borrowers[~((borrowers["loan_id"] == "L03") & (borrowers["quarter"] < "2024-06-30"))]
-    with pytest.raises(ValueError, match="L03 needs borrower figures"):
-        validate_book(loans, late)
-
-
-def test_loans_made_before_the_market_data_starts_are_refused():
-    loans, _ = load_book()
-    with pytest.raises(ValueError, match="three years"):
-        validate_market(moving_market(start="2024-06-03"), loans)
-
-
-def test_empty_repaid_columns_read_as_missing():
-    text = (
-        "loan_id,borrower,sector,facility,hold,senior_ahead,entry_date,entry_price,spread_bp,floor_pct,maturity,amort_pct,"
-        "call_schedule,ev_multiple,repaid_on,repaid_price\n"
-        "X1,A,B,100,10,0,2024-02-15,99,550,0.75,2030-02-15,1,,9,,\n"
-    )
-    loans = read_loans(io.StringIO(text))
-    assert pd.isna(loans.loc[0, "repaid_on"]) and pd.isna(loans.loc[0, "repaid_price"])
-
-
-def write_cache(folder, market: pd.DataFrame) -> None:
+def write_cache(folder, market):
     """The market saved as FRED would send it, one file per series."""
     (folder / "fred").mkdir(parents=True)
     for series in MARKET_COLUMNS:
@@ -96,15 +56,52 @@ def write_cache(folder, market: pd.DataFrame) -> None:
         frame.to_csv(folder / "fred" / f"{series}.csv", index=False)
 
 
+def write_schedules(folder, dates=("2025-03-31", "2025-06-30", "2025-09-30")):
+    filings = [sec.Filing(schedule(d, LOANS), fund_table([d])) for d in dates]
+    sec.write_schedules(filings, folder)
+
+
+def test_schedules_load_by_date(tmp_path):
+    write_schedules(tmp_path)
+    schedules, fund = load_schedules(tmp_path)
+    assert list(schedules) == [pd.Timestamp(d) for d in ("2025-03-31", "2025-06-30", "2025-09-30")]
+    assert len(schedules[pd.Timestamp("2025-06-30")]) == len(LOANS)
+    assert list(fund["date"]) == list(schedules)
+    with pytest.raises(ValueError):
+        load_schedules(tmp_path / "missing")
+
+
+def test_the_market_ends_on_the_last_day_every_series_has_published(tmp_path):
+    market = moving_market("2025-01-02", "2025-12-31")
+    write_cache(tmp_path / "cache", market)
+    short = pd.read_csv(tmp_path / "cache" / "fred" / "DGS7.csv")
+    short.iloc[:-3].to_csv(tmp_path / "cache" / "fred" / "DGS7.csv", index=False)
+    write_schedules(tmp_path / "bxsl")
+    data = build_dataset(tmp_path / "cache", tmp_path / "bxsl")
+    assert data.market.index[-1] == market.index[-4]
+    raw = {"A": pd.Series([1.0, 2.0], index=pd.to_datetime(["2025-01-02", "2025-01-03"])),
+           "B": pd.Series([1.0, np.nan], index=pd.to_datetime(["2025-01-02", "2025-01-03"]))}
+    assert last_published(raw) == pd.Timestamp("2025-01-02")
+
+
+def test_the_real_schedules_are_in_the_repository():
+    schedules, fund = load_schedules()
+    assert len(schedules) >= 2
+    last = schedules[max(schedules)]
+    assert (last["section"] == "First Lien Debt").sum() > 100
+    assert fund["nav_per_share"].notna().all()
+
+
 def test_run_from_a_cache_writes_the_report(tmp_path, capsys):
     write_cache(tmp_path / "cache", moving_market())
-    code = cli.main(["run", "--cache", str(tmp_path / "cache"), "--out", str(tmp_path / "out")])
+    write_schedules(tmp_path / "bxsl")
+    code = cli.main(["run", "--cache", str(tmp_path / "cache"), "--schedules", str(tmp_path / "bxsl"), "--out", str(tmp_path / "out")])
     assert code == 0
     printed = capsys.readouterr().out
-    assert "Valued 12 loans at 11 quarter ends" in printed
+    assert f"Re-marked {len(LOANS)} BXSL first lien loans from 2025-09-30" in printed
     report = (tmp_path / "out" / "report.html").read_text(encoding="utf-8")
     assert report.startswith("<!doctype html>") and "</html>" in report
-    for name in ("marks.csv", "bridge.csv", "fund_quarters.csv", "payments.csv", "loans.csv", "level3.csv", "beta.csv"):
+    for name in ("live_loans.csv", "live_path.csv", "backtest_loans.csv", "backtest_quarters.csv", "beta.csv", "level3.csv", "summary.json"):
         assert (tmp_path / "out" / name).exists()
 
 
@@ -112,10 +109,14 @@ def test_the_outputs_carry_no_index_spread_series(tmp_path):
     # ICE does not allow its index data to be republished, so no output file
     # may hold one of its series.
     write_cache(tmp_path / "cache", moving_market())
-    cli.main(["run", "--cache", str(tmp_path / "cache"), "--out", str(tmp_path / "out")])
+    write_schedules(tmp_path / "bxsl")
+    cli.main(["run", "--cache", str(tmp_path / "cache"), "--schedules", str(tmp_path / "bxsl"), "--out", str(tmp_path / "out")])
+    banned = {"BAMLH0A1HYBB", "BAMLH0A2HYB", "BAMLH0A3HYC", "BAMLH0A0HYM2", "high_yield", "spreads", "oas"}
     for path in (tmp_path / "out").glob("*.csv"):
         columns = set(path.read_text(encoding="utf-8").splitlines()[0].split(","))
-        assert not columns & {"BAMLH0A1HYBB", "BAMLH0A2HYB", "BAMLH0A3HYC", "BAMLH0A0HYM2", "high_yield", "spreads"}, path.name
+        assert not columns & banned, path.name
+    summary = (tmp_path / "out" / "summary.json").read_text(encoding="utf-8")
+    assert not any(name in summary for name in banned)
 
 
 def test_a_missing_cache_and_no_network_is_a_clean_error(tmp_path, monkeypatch, capsys):
@@ -128,3 +129,20 @@ def test_a_missing_cache_and_no_network_is_a_clean_error(tmp_path, monkeypatch, 
     code = cli.main(["run", "--cache", str(tmp_path / "empty"), "--out", str(tmp_path / "out")])
     assert code == 1
     assert "no network" in capsys.readouterr().err
+
+
+def test_sec_needs_a_name_and_email(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    code = cli.main(["schedules", "--cache", str(tmp_path / "cache"), "--out", str(tmp_path / "bxsl")])
+    assert code == 1
+    assert "SEC_USER_AGENT" in capsys.readouterr().err
+
+
+def test_schedules_from_filings_on_disk(tmp_path, capsys):
+    fixture = pathlib.Path(__file__).parent / "fixtures" / "bxsl_sample.htm"
+    code = cli.main(["schedules", str(fixture), "--out", str(tmp_path / "bxsl")])
+    assert code == 0
+    # one 10-Q gives its own quarter end; the prior year end it repeats comes
+    # from the filing for that year end when there is one
+    assert sorted(p.name for p in (tmp_path / "bxsl").iterdir()) == ["2026-09-30.csv", "fund.csv"]
+    assert "2026-09-30.csv: 7 positions, investments at fair value" in capsys.readouterr().out

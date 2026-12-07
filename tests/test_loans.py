@@ -1,100 +1,73 @@
+import pathlib
+
 import pandas as pd
 import pytest
 
-from private_credit.loans import Loan, outstanding_on, parse_calls, payments, period_start
+from private_credit import loans, sec
+
+FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "bxsl_sample.htm"
 
 
-def make_loan(**changes) -> Loan:
-    terms = dict(
-        loan_id="T1", borrower="Test Co", sector="Software", facility=100.0, hold=10.0, senior_ahead=0.0,
-        entry_date=pd.Timestamp("2024-02-15"), entry_price=99.0, spread=0.0575, floor=0.0075,
-        maturity=pd.Timestamp("2030-02-15"), amort=0.01, calls=parse_calls("2024-02-15:102;2025-02-15:101;2026-02-15:100"),
-        ev_multiple=10.0,
-    )
-    terms.update(changes)
-    return Loan(**terms)
+def loan(maturity="2026-02-15", spread=0.05, floor=0.0075):
+    return loans.Loan("x", "X", "Software", spread, floor, pd.Timestamp(maturity))
 
 
-def sofr_average(level: float = 5.3) -> pd.Series:
-    days = pd.bdate_range("2023-10-02", "2031-01-01")
-    return pd.Series(level, index=days, name="SOFR90DAYAVG")
+def test_periods_from_a_quarter_end():
+    assert loan().periods("2025-09-30") == [
+        (pd.Timestamp("2025-09-30"), pd.Timestamp("2025-12-31")),
+        (pd.Timestamp("2025-12-31"), pd.Timestamp("2026-02-15")),
+    ]
 
 
-def never(date, outstanding):
-    return False
+def test_periods_from_inside_a_quarter():
+    periods = loan().periods("2025-11-10")
+    assert periods[0] == (pd.Timestamp("2025-09-30"), pd.Timestamp("2025-12-31"))
+    assert periods[-1] == (pd.Timestamp("2025-12-31"), pd.Timestamp("2026-02-15"))
 
 
-def test_call_schedule_is_parsed_in_date_order():
-    calls = parse_calls("2025-02-15:101; 2024-02-15:102")
-    assert calls == ((pd.Timestamp("2024-02-15"), 102.0), (pd.Timestamp("2025-02-15"), 101.0))
-    assert parse_calls("") == ()
-    assert parse_calls(None) == ()
-    with pytest.raises(ValueError):
-        parse_calls("2025-02-15")
+def test_maturing_on_a_quarter_end_and_after_maturity():
+    assert loan("2026-03-31").periods("2025-12-31") == [(pd.Timestamp("2025-12-31"), pd.Timestamp("2026-03-31"))]
+    assert loan().periods("2026-02-15") == []
 
 
-def test_call_price_steps_down_and_none_before_the_first_date():
-    loan = make_loan(calls=parse_calls("2025-02-15:102;2026-02-15:101;2027-02-15:100"))
-    assert loan.call_price("2024-12-31") is None
-    assert loan.call_price("2025-02-15") == 102
-    assert loan.call_price("2026-06-30") == 101
-    assert loan.call_price("2029-12-31") == 100
-    assert make_loan(calls=()).call_price("2024-03-01") == 100
+def test_coupon_has_a_floor():
+    assert loan().coupon_rate(0.04) == pytest.approx(0.09)
+    assert loan().coupon_rate(0.001) == pytest.approx(0.0575)
 
 
-def test_payment_dates_are_quarter_ends_then_maturity():
-    loan = make_loan(maturity=pd.Timestamp("2025-01-20"))
-    assert loan.payment_dates() == [pd.Timestamp(d) for d in ("2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31", "2025-01-20")]
-    loan = make_loan(maturity=pd.Timestamp("2024-12-31"))
-    assert loan.payment_dates()[-1] == pd.Timestamp("2024-12-31")
-    assert loan.payment_dates().count(pd.Timestamp("2024-12-31")) == 1
+def test_the_book_from_real_rows():
+    s = sec.parse_filing(FIXTURE).schedule
+    b = loans.book(s[s["date"] == pd.Timestamp("2026-09-30")]).set_index("issuer")
+    # euro loans and equity are left out; the two Corfin positions are one loan
+    assert sorted(b.index) == ["Corfin Holdings, Inc.", "Endeavor Schools Holdings, LLC",
+                               "Frontgrade Technologies Holdings, Inc.", "SEKO Global Logistics Network, LLC"]
+    corfin = b.loc["Corfin Holdings, Inc."]
+    assert corfin["positions"] == 2
+    assert corfin["par"] == pytest.approx(259_218_000 + 1_552_000)
+    assert corfin["price"] == pytest.approx(100.0)
+    assert b.loc["Frontgrade Technologies Holdings, Inc.", "price"] == pytest.approx(100 * 2_359 / 2_452)
+    assert b.loc["Endeavor Schools Holdings, LLC", "non_accrual"]
+    assert b.loc["SEKO Global Logistics Network, LLC", "pik"]
+    assert corfin["loan_id"] == "Corfin Holdings, Inc. | 2027-12-27 | S+525 | floor 0.75"
 
 
-def test_first_coupon_worked_by_hand():
-    # 45 days from February 15 to March 31 at 5.30% + 5.75%, actual/360,
-    # and a quarter of 1% amortization.
-    made = payments(make_loan(), sofr_average(5.3), never, "2024-03-31")
-    assert len(made) == 1
-    assert made[0].interest == pytest.approx((0.053 + 0.0575) * 45 / 360, rel=1e-12)
-    assert made[0].principal == pytest.approx(0.0025)
-    assert made[0].outstanding == pytest.approx(0.9975)
+def test_positions_merge_by_par():
+    rows = pd.DataFrame({
+        "date": pd.Timestamp("2026-06-30"), "position": ["a 1", "a 2"], "issuer": "A", "industry": "Software",
+        "spread": 0.05, "floor": 0.01, "maturity": pd.Timestamp("2030-01-01"), "par": [300.0, 100.0],
+        "cost": [300.0, 100.0], "fair_value": [297.0, 95.0], "non_accrual": [False, True], "pik_rate": 0.0,
+    })
+    merged = loans.merge_positions(rows)
+    assert len(merged) == 1
+    assert merged["price"].iloc[0] == pytest.approx(100 * 392 / 400)
+    assert merged["non_accrual"].iloc[0]
 
 
-def test_floor_applies_when_sofr_is_below_it():
-    made = payments(make_loan(), sofr_average(0.5), never, "2024-06-30")
-    assert made[1].interest == pytest.approx(0.9975 * (0.0075 + 0.0575) * 91 / 360, rel=1e-12)
-
-
-def test_payments_stop_while_the_loan_is_impaired():
-    def from_june(date, outstanding):
-        return date >= pd.Timestamp("2024-06-30")
-
-    made = payments(make_loan(), sofr_average(), from_june, "2024-12-31")
-    assert [p.missed for p in made] == [False, True, True, True]
-    assert all(p.interest == 0 and p.principal == 0 for p in made[1:])
-    assert outstanding_on(made, "2024-12-31") == pytest.approx(0.9975)
-
-
-def test_repayment_pays_accrued_interest_and_the_call_price():
-    loan = make_loan(repaid_on=pd.Timestamp("2025-09-15"), repaid_price=101.0)
-    made = payments(loan, sofr_average(4.3), never, "2026-03-31")
-    last = made[-1]
-    assert last.repaid and last.date == pd.Timestamp("2025-09-15")
-    left = 1 - 6 * 0.0025
-    assert last.principal == pytest.approx(left * 1.01)
-    assert last.interest == pytest.approx(left * (0.043 + 0.0575) * 77 / 360)
-    assert outstanding_on(made, "2025-09-30") == 0
-
-
-def test_maturity_repays_whatever_is_left():
-    loan = make_loan(maturity=pd.Timestamp("2024-12-31"))
-    made = payments(loan, sofr_average(), never, "2025-06-30")
-    assert made[-1].principal == pytest.approx(1 - 3 * 0.0025)
-    assert made[-1].outstanding == 0
-
-
-def test_period_start_is_the_last_payment_date():
-    loan = make_loan()
-    assert period_start(loan, "2024-03-01") == pd.Timestamp("2024-02-15")
-    assert period_start(loan, "2024-05-10") == pd.Timestamp("2024-03-31")
-    assert period_start(loan, "2024-06-30") == pd.Timestamp("2024-06-30")
+def test_what_cannot_be_valued_is_left_out():
+    base = {"date": pd.Timestamp("2026-06-30"), "section": "First Lien Debt", "reference": "SOFR", "currency": "USD",
+            "par": 10.0, "fair_value": 10.0, "maturity": pd.Timestamp("2029-01-01"), "spread": 0.05, "floor": 0.01}
+    variants = [{}, {"section": "Second Lien Debt"}, {"currency": "GBP"}, {"reference": ""}, {"par": 0.0},
+                {"fair_value": -0.1}, {"maturity": pd.Timestamp("2026-06-30")}, {"floor": float("nan")}]
+    frame = pd.DataFrame([{**base, **v} for v in variants])
+    kept = loans.first_lien(frame)
+    assert list(kept.index) == [0]

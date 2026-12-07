@@ -1,3 +1,3 @@
-"""Quarterly fair values for a book of private credit loans, by the yield method."""
+"""BXSL's first lien loans valued by the yield method, calibrated to its marks and re-marked with the market."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

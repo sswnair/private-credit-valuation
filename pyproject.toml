@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "private-credit-valuation"
-version = "0.1.0"
-description = "Quarterly fair values for a book of private credit loans by the yield method, with a bridge for every change"
+version = "0.2.0"
+description = "BXSL's first lien loans valued by the yield method, calibrated to its marks and re-marked daily with market data"
 readme = "README.md"
 authors = [{ name = "Sanjay Nair" }]
 requires-python = ">=3.10"

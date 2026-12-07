@@ -1,4 +1,4 @@
-"""The HTML report and the CSV files behind it.
+"""The HTML report, summary.json and the CSV files behind them.
 
 The report is one self-contained file: charts are inline SVG, styles and the
 small hover script are inline, and nothing loads from the network. It shows
@@ -17,12 +17,7 @@ import re
 import numpy as np
 import pandas as pd
 
-from . import valuation as val
-from .pipeline import BRIDGE_LINES, BRIDGE_NAMES, DM_SHIFT, MULTIPLE_SHIFT, Results, quarter_label
-
-W, PAD_L, PAD_R, PAD_T, PAD_B = 760, 56, 120, 16, 32
-BETA_VARS = {1.0: "--s1", 0.5: "--s2", 0.0: "--s3"}
-
+from .pipeline import Results, weighted
 
 def pct(x, digits: int = 1, sign: bool = False) -> str:
     if x is None or (isinstance(x, float) and math.isnan(x)):
@@ -84,9 +79,20 @@ def _ticks(lo: float, hi: float, count: int = 5) -> list[float]:
     return [round(start + i * step, 10) for i in range(int((hi - start) / step + 1e-9) + 1)]
 
 
+def billions(x, digits: int = 1) -> str:
+    return f"${x / 1e9:,.{digits}f}bn"
+
+
+# ---------------------------------------------------------------------------
+# Charts
+
+W, PAD_L, PAD_R, PAD_T, PAD_B = 760, 56, 120, 16, 32
+
+
 def line_chart(series: dict[str, tuple[pd.Series, str]], chart_id: str, fmt, height: int = 280, baseline=None) -> str:
-    """Lines over quarter ends with a hover crosshair. series maps a label to
-    (values indexed by date, color variable); all share one index."""
+    """Daily lines with a hover crosshair. series maps a label to (values
+    indexed by date, color variable); all share one index. The x axis marks
+    the first day and the first day of each month."""
     index = next(iter(series.values()))[0].index
     values = {k: v.to_numpy(dtype=float) for k, (v, _) in series.items()}
     colors = {k: c for k, (_, c) in series.items()}
@@ -109,9 +115,12 @@ def line_chart(series: dict[str, tuple[pd.Series, str]], chart_id: str, fmt, hei
     for t in _ticks(lo, hi):
         parts.append(f'<line x1="{PAD_L}" x2="{PAD_L + plot_w}" y1="{y(t):.1f}" y2="{y(t):.1f}" class="grid"/>')
         parts.append(f'<text x="{PAD_L - 8}" y="{y(t) + 4:.1f}" class="axis" text-anchor="end">{esc(fmt(t))}</text>')
+    last_label = -1e9
     for i, d in enumerate(index):
-        if d.month == 12 or i == 0:
-            parts.append(f'<text x="{x(i):.1f}" y="{height - 10}" class="axis" text-anchor="middle">{esc(f"{d:%b %Y}")}</text>')
+        if (i == 0 or d.month != index[i - 1].month) and x(i) - last_label > 60:
+            label = f"{d:%b} {d.day}" if i == 0 else f"{d:%b}"
+            parts.append(f'<text x="{x(i):.1f}" y="{height - 10}" class="axis" text-anchor="middle">{esc(label)}</text>')
+            last_label = x(i)
     if baseline is not None:
         parts.append(f'<line x1="{PAD_L}" x2="{PAD_L + plot_w}" y1="{y(baseline):.1f}" y2="{y(baseline):.1f}" class="baseline"/>')
     ends = []
@@ -122,8 +131,7 @@ def line_chart(series: dict[str, tuple[pd.Series, str]], chart_id: str, fmt, hei
     ends.sort()
     for k in range(1, len(ends)):
         ends[k][0] = max(ends[k][0], ends[k - 1][0] + 14)
-    # a label pushed off its line gets a leader back to the line's end
-    nudged = any(yy > y(last) + 0.5 for yy, _, last in ends)
+    nudged = any(abs(yy - y(last)) > 0.5 for yy, _, last in ends)
     end_x = x(n - 1)
     for yy, name, last in ends:
         parts.append(f'<circle cx="{end_x:.1f}" cy="{y(last):.1f}" r="4" class="dot" style="fill:var({colors[name]})"/>')
@@ -132,7 +140,7 @@ def line_chart(series: dict[str, tuple[pd.Series, str]], chart_id: str, fmt, hei
         parts.append(f'<text x="{end_x + (16 if nudged else 8):.1f}" y="{yy + 4:.1f}" class="direct">{esc(fmt(last))}</text>')
     payload = {
         "x0": PAD_L, "w": plot_w,
-        "dates": [quarter_label(d) for d in index],
+        "dates": [day(d) for d in index],
         "series": [{"name": k, "color": colors[k], "values": [fmt(val) for val in v]} for k, v in values.items()],
     }
     parts.append(f'<line class="crosshair" x1="0" x2="0" y1="{PAD_T}" y2="{PAD_T + plot_h}" visibility="hidden"/>')
@@ -158,7 +166,7 @@ def waterfall(steps: list[tuple[str, float]], total_label: str, chart_id: str, f
     lo = min(0.0, *(min(a, b) for _, a, b, _ in spans))
     hi = max(0.0, *(max(a, b) for _, a, b, _ in spans))
     pad = (hi - lo) * 0.06 or 1.0
-    lo, hi = lo - (pad if lo < 0 else 0), hi + pad
+    lo, hi = lo - (pad if lo < 0 else 0), hi + (pad if hi > 0 else 0)
     plot_w = W - left - right
     height = PAD_T + row_h * len(spans) + 28
 
@@ -176,17 +184,17 @@ def waterfall(steps: list[tuple[str, float]], total_label: str, chart_id: str, f
         is_total = i == len(spans) - 1
         color = "--ink-2" if is_total else ("--pos" if value >= 0 else "--neg")
         parts.append(f'<text x="{left - 10}" y="{top + bar_h / 2 + 4:.1f}" class="axis" text-anchor="end">{esc(name)}</text>')
-        parts.append(f'<rect x="{x0:.1f}" y="{top}" width="{max(x1 - x0, 1.5):.1f}" height="{bar_h}" rx="3" style="fill:var({color})" data-tip="{esc(name)}: {esc(fmt(value, 2, True))}"/>')
+        parts.append(f'<rect x="{x0:.1f}" y="{top}" width="{max(x1 - x0, 1.5):.1f}" height="{bar_h}" rx="3" style="fill:var({color})" data-tip="{esc(name)}: {esc(fmt(value, 1, True))}"/>')
         parts.append(f'<text x="{x1 + 6:.1f}" y="{top + bar_h / 2 + 4:.1f}" class="value">{esc(fmt(value, 1, not is_total))}</text>')
-        if not is_total and i + 1 < len(spans):
+        if not is_total:
             parts.append(f'<line x1="{x(b):.1f}" x2="{x(b):.1f}" y1="{top + bar_h}" y2="{top + row_h + 6}" class="step"/>')
     parts.append(f'<line x1="{x(0):.1f}" x2="{x(0):.1f}" y1="{PAD_T}" y2="{height - 24}" class="baseline"/>')
     parts.append("</svg>")
     return "\n".join(parts)
 
 
-def paired_bars(groups: list[str], first: list[float], second: list[float], chart_id: str, fmt) -> str:
-    """Two horizontal bars per group."""
+def paired_bars(groups: list[str], first: list[float], second: list[float], names: tuple[str, str], chart_id: str, fmt) -> str:
+    """Two horizontal bars per group: first in --s1, second in --s2."""
     left, right, row_h = 110, 70, 22
     values = [*first, *second]
     lo, hi = min(0.0, *values), max(0.0, *values)
@@ -205,10 +213,10 @@ def paired_bars(groups: list[str], first: list[float], second: list[float], char
     for g, (name, a, b) in enumerate(zip(groups, first, second)):
         top = PAD_T + g * (2 * row_h + 8)
         parts.append(f'<text x="{left - 10}" y="{top + row_h + 4:.1f}" class="axis" text-anchor="end">{esc(name)}</text>')
-        for k, (value, color, what) in enumerate(((a, "--s2", "widest day"), (b, "--s1", "quarter end"))):
+        for k, (value, color, what) in enumerate(((a, "--s1", names[0]), (b, "--s2", names[1]))):
             y0 = top + k * row_h + 3
             x0, x1 = sorted((x(0), x(value)))
-            parts.append(f'<rect x="{x0:.1f}" y="{y0}" width="{max(x1 - x0, 1):.1f}" height="{row_h - 6}" rx="3" style="fill:var({color})" data-tip="{esc(name)}, {what}: {esc(fmt(value))}"/>')
+            parts.append(f'<rect x="{x0:.1f}" y="{y0}" width="{max(x1 - x0, 1):.1f}" height="{row_h - 6}" rx="3" style="fill:var({color})" data-tip="{esc(name)}, {esc(what)}: {esc(fmt(value))}"/>')
             tx = x1 + 5 if value >= 0 else x0 - 5
             anchor = "start" if value >= 0 else "end"
             parts.append(f'<text x="{tx:.1f}" y="{y0 + row_h / 2 + 1:.1f}" class="value" text-anchor="{anchor}">{esc(fmt(value))}</text>')
@@ -217,37 +225,107 @@ def paired_bars(groups: list[str], first: list[float], second: list[float], char
     return "\n".join(parts)
 
 
-def sparkline(prices: pd.Series, quarters: list[pd.Timestamp], lo: float, hi: float, label: str, note: str) -> str:
-    """A small chart of one loan's price, on the same scale as the others."""
-    w, h, pad = 220, 90, 6
-    n = len(quarters)
+def whole(x) -> str:
+    return f"{int(round(float(x))):,}"
 
-    def x(d):
-        return pad + (w - 2 * pad) * quarters.index(d) / max(n - 1, 1)
 
-    def y(v):
-        return pad + (h - 2 * pad) * (1 - (v - lo) / (hi - lo))
+def points(x, digits: int = 2, sign: bool = True) -> str:
+    """A price change in points of par."""
+    return num(x, digits, sign)
 
-    points = " ".join(f"{x(d):.1f},{y(v):.1f}" for d, v in prices.items())
-    last_d, last_v = prices.index[-1], prices.iloc[-1]
-    tip = "; ".join(f"{quarter_label(d)} {v:.1f}" for d, v in prices.items())
-    grid = "".join(
-        f'<line x1="{pad}" x2="{w - pad}" y1="{y(level):.1f}" y2="{y(level):.1f}" class="grid"/>'
-        f'<text x="{pad}" y="{y(level) - 3:.1f}" class="axis small">{level:g}</text>'
-        for level in range(int(math.ceil(lo / 20) * 20), int(hi) + 1, 20) if level != 100
-    )
-    return (
-        f'<figure class="spark"><figcaption><b>{esc(label)}</b><span>{esc(note)}</span></figcaption>'
-        f'<svg viewBox="0 0 {w} {h}" class="chart" role="img" data-tip="{esc(tip)}">{grid}'
-        f'<line x1="{pad}" x2="{w - pad}" y1="{y(100):.1f}" y2="{y(100):.1f}" class="par"/>'
-        f'<text x="{pad}" y="{y(100) - 3:.1f}" class="axis small">100</text>'
-        f'<polyline points="{points}" class="line" style="stroke:var(--s1)"/>'
-        f'<circle cx="{x(last_d):.1f}" cy="{y(last_v):.1f}" r="3" class="dot" style="fill:var(--s1)"/></svg></figure>'
-    )
+
+def quarter_name(date) -> str:
+    """The quarter that ends on or after a date, for example "Q1 2025"."""
+    date = pd.Timestamp(date)
+    return f"Q{date.quarter} {date.year}"
 
 
 # ---------------------------------------------------------------------------
-# Tables
+# Numbers the report and the website use
+
+def headline(r: Results) -> dict:
+    lv, bt = r.live, r.backtest
+    loans = lv.loans
+    par = loans["par"]
+    usd = lambda col: float((par * loans[col]).sum() / 100)
+    change = usd("price_market") - usd("price")
+    q = bt.quarters
+    l3 = r.level3.iloc[-1] if len(r.level3) else None
+    return {
+        "fund": "Blackstone Secured Lending Fund (BXSL)",
+        "schedule_date": f"{lv.start:%Y-%m-%d}",
+        "market_date": f"{lv.end:%Y-%m-%d}",
+        "loans": int(len(loans)),
+        "par_usd": float(par.sum()),
+        "fair_value_usd": float(loans["fair_value"].sum()),
+        "reported_price": weighted(loans["price"], par),
+        "market_price": weighted(loans["price_market"], par),
+        "fit_price": weighted(loans["price_fit"], par),
+        "change_points": weighted(loans["price_market"] - loans["price"], par),
+        "carry_points": weighted(loans["carry"], par),
+        "rates_points": weighted(loans["rates"], par),
+        "spread_points": weighted(loans["spread_effect"], par),
+        "change_usd": change,
+        "carry_usd": usd("carry"),
+        "rates_usd": usd("rates"),
+        "spread_usd": usd("spread_effect"),
+        "change_per_share": change / lv.shares if lv.shares else float("nan"),
+        "nav_per_share": float(r.fund.set_index("date")["nav_per_share"].get(lv.start, np.nan)),
+        "beta": float(bt.beta),
+        "quarters": int(len(q)),
+        "first_quarter": f"{q['quarter'].iloc[0]}" if len(q) else None,
+        "error_flat": float(q["error_flat"].mean()) if len(q) else float("nan"),
+        "error_fit": float(q["error_loo"].mean()) if len(q) else float("nan"),
+        "error_full": float(q["error_full"].mean()) if len(q) else float("nan"),
+        "median_unchanged": int((q["median_change"].abs() < 0.005).sum()) if len(q) else 0,
+        "loan_specific_usd": float(q["loan_specific_usd"].sum()) if len(q) else float("nan"),
+        "yield_average": float(l3["yield_average"]) if l3 is not None else float("nan"),
+        "bxsl_yield_average": float(l3["bxsl_average"]) if l3 is not None else float("nan"),
+        "held_loans": int(len(lv.held)),
+        "held_fair_value_usd": float(lv.held["fair_value"].sum()) if len(lv.held) else 0.0,
+        "index": r.index,
+    }
+
+
+def findings(r: Results, h: dict) -> list[str]:
+    q = r.backtest.quarters
+    out = []
+    if len(q):
+        out.append(
+            f"BXSL's marks did not follow public spreads. Fitted over {count(len(q))} quarters, its marks passed on "
+            f"{pct(h['beta'], 0)} of the moves in the ICE BofA {INDEX_NAMES[r.index]} spread. Re-marking every loan with "
+            f"the full move missed BXSL's next marks by {num(h['error_full'], 2)} points a loan on average. Assuming no "
+            f"change at all missed by {num(h['error_flat'], 2)}."
+        )
+        worst = q.loc[q["loan_specific_usd"].idxmin()]
+        out.append(
+            f"Most marks stay put. The median loan's mark did not change in {count(h['median_unchanged'])} of "
+            f"{count(len(q))} quarters. Losses came loan by loan: {int(q['down_5'].sum())} times a loan BXSL kept "
+            f"lost more than 5 points in a quarter, and loan-specific markdowns came to "
+            f"{money(abs(h['loan_specific_usd']) / 1e6, 0)} in all. The worst quarter was "
+            f"{quarter_name(worst['date1'])}, at {money(abs(worst['loan_specific_usd']) / 1e6, 0)}."
+        )
+    if np.isfinite(h["yield_average"]) and np.isfinite(h["bxsl_yield_average"]):
+        out.append(
+            f"The calibration agrees with BXSL's own inputs. On {day(h['schedule_date'])} the calibrated yields "
+            f"average {pct(h['yield_average'], 2)}, weighted by fair value. BXSL reported a weighted average "
+            f"discount rate of {pct(h['bxsl_yield_average'], 2)} for first lien loans valued by yield analysis."
+        )
+    moved = "takes" if h["spread_points"] < 0 else "adds"
+    where = "off" if h["spread_points"] < 0 else "to"
+    rates = "add" if h["rates_points"] >= 0 else "take off"
+    worth = "less" if h["change_usd"] < 0 else "more"
+    out.append(
+        f"Since {day(h['schedule_date'])}, the move in public spreads {moved} {num(abs(h['spread_points']), 2)} points "
+        f"{where} the book. Pull to par adds {num(h['carry_points'], 2)} and base rates {rates} "
+        f"{num(abs(h['rates_points']), 2)}. At public spreads the loans are worth {money(abs(h['change_usd']) / 1e6, 1)} "
+        f"{worth} than their reported marks, ${abs(h['change_per_share']):.2f} for each BXSL share."
+    )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Tables and wording
 
 def _is_number(text) -> bool:
     return bool(re.match(r"^[-+$]?\d", str(text))) or str(text).startswith("-$") or text == "n/a"
@@ -287,114 +365,6 @@ def joined(items: list[str]) -> str:
         return " and ".join(items)
     return ", ".join(items[:-1]) + " and " + items[-1]
 
-
-def findings(r: Results, smooth: pd.DataFrame) -> list[str]:
-    """Plain sentences drawn from the numbers."""
-    fund, loans, last = r.fund, r.loans, r.quarters[-1]
-    end = fund.iloc[-1]
-    held = loans[loans["status"] != "repaid"]
-    repaid = loans[loans["status"] == "repaid"]
-    impaired = held[held["status"] == "non-accrual"]
-    first_entry = loans["entry_date"].min()
-    out = []
-
-    loss = f", after the loss on {joined(list(impaired['borrower']))}" if len(impaired) else ""
-    out.append(
-        f"On {day(last)}, the {len(held)} loans still held were worth {money(end['value'])}, {num(end['price'], 1)}% of the "
-        f"{money(end['par'])} owed on them. Since the first loan was made on {day(first_entry)}, the book has earned an IRR of "
-        f"{pct(r.fund_irr)}{loss}."
-    )
-
-    weights = loans["hold"] * loans["entry_price"]
-    premium = np.average(loans["premium"], weights=weights)
-    margin = np.average(loans["dm0"], weights=weights)
-    out.append(
-        f"The loans were bought at discount margins averaging {pct(margin, 2)}, which is {num(premium * 100, 1)} points more than "
-        f"public high yield bonds of the same implied rating paid on the same days. That gap is what the fund is paid for lending "
-        f"privately, and the method keeps it fixed for the life of each loan."
-    )
-
-    lines = {k: float(fund[k].sum()) for k in BRIDGE_LINES}
-    total = float(fund["total"].sum())
-    moves = total - lines["income"]
-    big = sorted((k for k in BRIDGE_LINES if k != "income" and abs(lines[k]) >= 0.5), key=lambda k: -abs(lines[k]))
-    small = [k for k in BRIDGE_LINES if k != "income" and k not in big]
-    detail = joined([f"{BRIDGE_NAMES[k].lower()} {money(lines[k], sign=True)}" for k in big]) if big else "none of the lines reached $0.5m"
-    rest = f" The other lines came to less than $0.5m each." if big and small else ""
-    if lines["income"] > total:
-        out.append(
-            f"Interest was the whole of the return and more: {money(lines['income'])}, against a total return of {money(total)}. "
-            f"Changes in value took off {money(-moves)}: {detail}.{rest}"
-        )
-    else:
-        out.append(
-            f"Interest earned {money(lines['income'])} of the book's {money(total)} total return. "
-            f"Changes in value added {money(moves)}: {detail}.{rest}"
-        )
-
-    sofr_from, sofr_to = fund["sofr_average"].iloc[0], end["sofr_average"]
-    if abs(sofr_to - sofr_from) >= 0.0025:
-        direction = "fell" if sofr_to < sofr_from else "rose"
-        out.append(
-            f"The 90-day average SOFR that sets the coupons {direction} from {pct(sofr_from, 2)} to {pct(sofr_to, 2)} over the period, "
-            f"and the book's income yield with it, from "
-            f"{pct(fund['income_yield'].iloc[0])} to {pct(end['income_yield'])} a year. Values barely moved: because the coupons float, "
-            f"base rates account for {money(lines['base_rates'], 2, sign=True)} over the whole period."
-        )
-
-    for _, bad in impaired.iterrows():
-        marks = r.marks[r.marks["loan_id"] == bad["loan_id"]]
-        first_bad = marks[marks["impaired"]].iloc[0]
-        lr = r.runs[bad["loan_id"]]
-        out.append(
-            f"{bad['borrower']} is the loan that went wrong. Its EBITDA fell from {money(lr.entry_state().ebitda, 0)} at entry to "
-            f"{money(first_bad['ebitda'], 0)} by {day(first_bad['quarter'])}, when a sale of the business at {times(lr.loan.ev_multiple)} "
-            f"EBITDA would no longer have repaid the loan. It went on non-accrual and is now valued on its recovery at "
-            f"{num(bad['price'], 1)}, an IRR of {pct(bad['irr'])} on the {money(bad['entry_price'] / 100 * bad['hold'])} paid."
-        )
-    for _, rp in repaid.iterrows():
-        out.append(
-            f"{rp['borrower']} grew its EBITDA and refinanced on {day(rp['repaid_on'])}, paying {num(rp['price'], 0)} to repay the "
-            f"loan early. The fund earned an IRR of {pct(rp['irr'])} on it."
-        )
-
-    capped = held[held["to"] == "call now"]
-    if len(capped):
-        up, down = -float(r.sensitivity["dm_up"].sum()), float(r.sensitivity["dm_down"].sum())
-        out.append(
-            f"{count(len(capped), start=True)} of the {len(held)} loans are worth exactly their call price: their borrowers could "
-            f"refinance today for less than the loans are worth to the fund, so the value stops there. That makes the book lopsided. "
-            f"A half-point rise in every discount margin would take off {money(up)}, and a half-point fall would add only {money(down)}."
-        )
-
-    if len(r.stress):
-        # Quarters where the widest day was at least two points worse than the quarter end.
-        missed = r.stress[r.stress["widest_change"] - r.stress["end_change"] < -0.02].sort_values("day")
-        if len(missed):
-            days = joined([f"{pct(-m['widest_change'], 1)} less on {day(m['day'])}" for _, m in missed.iterrows()])
-            ends = joined([pct(m["end_change"], 1, sign=True) for _, m in missed.iterrows()])
-            quarters = joined([quarter_label(m["quarter"]) for _, m in missed.iterrows()])
-            out.append(
-                f"Quarter-end marks can miss a sell-off that comes and goes inside a quarter. Valued on the day high yield spreads "
-                f"were widest, the loans held would have been worth {days} than at the start of each quarter. By the ends of "
-                f"{quarters} the changes were {ends}."
-            )
-
-    by_beta = smooth.set_index("beta")
-    if {1.0, 0.0} <= set(by_beta.index):
-        one, zero = by_beta.loc[1.0], by_beta.loc[0.0]
-        out.append(
-            f"How much of the market's moves the marks take on is a choice. Passing all of them on (beta 1) gives quarterly returns "
-            f"an annual volatility of {pct(one['volatility'], 2)}; ignoring the market (beta 0) gives {pct(zero['volatility'], 2)}. "
-            f"The worst day differs more: a fall of {pct(-one['worst_day_change'], 1)} at beta 1 against "
-            f"{pct(-zero['worst_day_change'], 1)} at beta 0. The IRR hardly moves, {pct(one['irr'])} against {pct(zero['irr'])}, "
-            f"so the choice changes how smooth the marks look much more than what the book earns."
-        )
-    return out
-
-
-# ---------------------------------------------------------------------------
-# The page
 
 CSS = """
 :root {
@@ -507,184 +477,133 @@ SCRIPT = """
 """
 
 
-def _status(row) -> str:
-    if row["status"] == "repaid":
-        return f"repaid {pd.Timestamp(row['repaid_on']):%b %Y} at {row['price']:g}"
-    return row["status"]
+INDEX_NAMES = {"BB": "BB", "B": "single-B", "CCC": "CCC and lower", "HY": "US high yield"}
 
 
-def render(r: Results, smooth: pd.DataFrame) -> str:
-    fund, loans, quarters = r.fund, r.loans, r.quarters
-    last = quarters[-1]
-    end = fund.iloc[-1]
-    held = loans[loans["status"] != "repaid"]
-    qidx = pd.DatetimeIndex(fund["quarter"])
-
-    tiles = [
-        (f"Fair value, {last:%b %Y}", money(end["value"])),
-        ("Percent of par", f"{num(end['price'], 1)}%"),
-        ("IRR since the first loan", pct(r.fund_irr)),
-        ("Loans on non-accrual", f"{int(end['non_accrual'])} of {len(held)}"),
-    ]
-    tile_html = "".join(f'<div class="tile"><div class="k">{esc(k)}</div><div class="v">{esc(v)}</div></div>' for k, v in tiles)
-    finding_html = "".join(f"<li>{esc(t)}</li>" for t in findings(r, smooth))
-
-    # The book quarter by quarter
-    book = fund.set_index(fund["quarter"].map(quarter_label))
-    book_table = _book_table(book)
-
-    income_yield = pd.Series(fund["income_yield"].to_numpy(), index=qidx)
-    sofr = pd.Series(fund["sofr_average"].to_numpy(), index=qidx)
-    income_chart = line_chart(
-        {"Income yield": (income_yield, "--s1"), "90-day average SOFR": (sofr, "--s2")},
-        "income", lambda v: pct(v, 1), height=240,
+def tiles_html(items: list[tuple[str, str, str]]) -> str:
+    return "".join(
+        f'<div class="tile"><div class="k">{esc(k)}</div><div class="v">{esc(v)}</div><div class="k">{esc(note)}</div></div>'
+        for k, v, note in items
     )
 
-    # The bridge
-    totals = [(BRIDGE_NAMES[k], float(fund[k].sum())) for k in BRIDGE_LINES]
-    bridge_chart = waterfall(totals, "Total return", "bridge")
-    bridge_view = fund.set_index(fund["quarter"].map(quarter_label))
-    bridge_table = _bridge_table(bridge_view)
 
-    # The loans
-    loan_view = loans.set_index("borrower")
-    entry_table, now_table = _entry_table(loan_view), _now_table(loan_view)
-    prices = r.marks.pivot(index="quarter", columns="loan_id", values="price")
-    lo = min(50.0, math.floor(prices.min().min() / 5) * 5)
-    hi = max(105.0, math.ceil(prices.max().max() / 5) * 5)
-    sparks = []
-    for _, row in loans.iterrows():
-        series = prices[row["loan_id"]].dropna()
-        entry = pd.Series([row["entry_price"]], index=[pd.Timestamp(row["entry_date"]) + pd.offsets.QuarterEnd(0) - pd.offsets.QuarterEnd(1)])
-        series = pd.concat([entry, series])
-        series = series[~series.index.duplicated(keep="last")]
-        series = series[series.index >= quarters[0]]
-        note = f"repaid at {row['price']:g}" if row["status"] == "repaid" else num(row["price"], 1)
-        sparks.append(sparkline(series, quarters, lo, hi, row["borrower"], note))
-    spark_html = "".join(sparks)
+def render(r: Results) -> str:
+    h = headline(r)
+    lv, bt = r.live, r.backtest
+    q = bt.quarters
+    start, end = lv.start, lv.end
+    index_name = INDEX_NAMES[r.index]
 
-    # Unobservable inputs and sensitivity
-    level3 = r.level3.copy()
-    level3_table = _level3_table(level3)
-    sens = r.sensitivity
-    sens_rows = pd.DataFrame({
-        "Change": [f"Every discount margin {bp(DM_SHIFT, sign=True)}", f"Every discount margin {bp(-DM_SHIFT, sign=True)}"],
-        "Value change": [sens["dm_up"].sum(), sens["dm_down"].sum()],
-    })
-    if sens["impaired"].any():
-        sens_rows = pd.concat([sens_rows, pd.DataFrame({
-            "Change": [f"Recovery multiples {MULTIPLE_SHIFT:+.1f}x", f"Recovery multiples {-MULTIPLE_SHIFT:+.1f}x"],
-            "Value change": [sens.loc[sens["impaired"], "multiple_up"].sum(), sens.loc[sens["impaired"], "multiple_down"].sum()],
-        })], ignore_index=True)
-    sens_rows["Percent of fair value"] = sens_rows["Value change"] / end["value"]
-    sens_table = table_html(sens_rows.set_index("Change"), {"Value change": lambda v: money(v, 2, sign=True), "Percent of fair value": lambda v: pct(v, 2, sign=True)}, "Input moved")
+    tiles = tiles_html([
+        (f"Reported, {day(start)}", f"{num(h['reported_price'], 2)}", "percent of par"),
+        (f"At public spreads, {day(end)}", f"{num(h['market_price'], 2)}", f"{points(h['change_points'])} points"),
+        ("Difference in value", money(h["change_usd"] / 1e6, 1, True), f"{'-' if h['change_per_share'] < 0 else '+'}${abs(h['change_per_share']):.2f} a share"),
+        ("Spread moves passed into past marks", pct(h["beta"], 0), f"fitted over {count(len(q))} quarters"),
+    ])
+    finding_html = "".join(f"<li>{esc(t)}</li>" for t in findings(r, h))
 
-    # What quarter-end marks miss
-    stress = r.stress
-    stress_chart = paired_bars([quarter_label(q) for q in stress["quarter"]], list(stress["widest_change"]), list(stress["end_change"]), "stress", lambda v: pct(v, 1))
-    returns = {f"Beta {b:g}": (pd.Series(row["returns"], index=qidx), BETA_VARS.get(b, "--s4")) for b, row in smooth.set_index("beta").iterrows()}
-    smooth_chart = line_chart(returns, "smoothing", lambda v: pct(v, 1), height=260, baseline=0.0)
-    smooth_view = smooth.set_index(smooth["beta"].map(lambda b: f"{b:g}"))
-    smooth_table = _smooth_table(smooth_view)
+    path = lv.path
+    live_chart = line_chart(
+        {"At public spreads": (path["full"], "--s2"), "As BXSL has marked": (path["fit"], "--s1")},
+        "live", lambda v: num(v, 2), height=260, baseline=h["reported_price"],
+    )
+    bridge = waterfall(
+        [("Pull to par", h["carry_usd"] / 1e6), ("Base rates", h["rates_usd"] / 1e6), ("Public spreads", h["spread_usd"] / 1e6)],
+        "Change in value", "bridge",
+    )
 
-    first_entry = loans["entry_date"].min()
-    n_quarters = len(fund)
+    movers = lv.loans.assign(usd=lv.loans["par"] * (lv.loans["price_market"] - lv.loans["price"]) / 100)
+    movers = movers.nsmallest(10, "usd").set_index("issuer")
+    quarter_table = _quarter_table(q)
+    quarter_chart = paired_bars(
+        [quarter_name(d) for d in q["date1"]], list(q["actual"]), list(q["spread_effect"] + q["carry"] + q["rates"]),
+        ("BXSL's marks", "at public spreads"), "quarters", lambda v: num(v, 2, True),
+    )
+    concentration = _concentration_table(q)
+    last_q = bt.loans[bt.loans["quarter"] == q["quarter"].iloc[-1]] if len(q) else bt.loans
+    worst_table = _worst_table(last_q)
+    level3_table = _level3_table(r.level3)
+    beta_table = _beta_table(bt.betas)
+    held = lv.held
+
+    filings = sorted({f"{d:%B} {d.day}, {d.year}" for d in r.fund["date"]}, key=lambda s: pd.Timestamp(s))
     return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Private credit valuation</title>
+<title>BXSL first lien marks</title>
 <style>{CSS}</style>
 </head>
 <body>
 <main>
-<h1>Private credit valuation</h1>
-<p class="sub">{count(len(loans), start=True)} first lien loans to made-up companies, valued at {n_quarters} quarter ends from {day(quarters[1])} to
-{day(last)} by the yield method, with the change in every value explained. Market inputs are real: SOFR, US Treasury yields and
-ICE BofA high yield spreads from FRED.</p>
-
-<div class="tiles">{tile_html}</div>
-
-<h2>Findings</h2>
+<h1>BXSL's first lien loans at public market spreads</h1>
+<p class="sub">Blackstone Secured Lending Fund's first lien SOFR loans as reported on {day(start)}, re-marked to {day(end)} with the
+Treasury curve, SOFR and the ICE BofA {esc(index_name)} high yield spread.</p>
+<div class="tiles">{tiles}</div>
 <ol class="findings">{finding_html}</ol>
 
-<h2>The book, quarter by quarter</h2>
-<p>Values are clean, in millions of dollars. The return is Modified Dietz on the loans held in the quarter, including the ones bought
-in it. Discount margins and rates are averages weighted by value, over the loans valued by the yield method.</p>
-{book_table}
+<h2>Since the last report</h2>
+<p>{count(h['loans'], True)} performing loans, {billions(h['par_usd'])} of par, re-marked every business day from {day(start)}.
+The orange line moves each discount margin one for one with the {esc(index_name)} spread. The blue line passes on the share BXSL's
+marks have passed on in the past, {pct(h['beta'], 0)}, so it moves with base rates and pull to par only. The gray line is the reported mark.</p>
+{live_chart}
+{legend([("At public spreads", "--s2"), ("As BXSL has marked", "--s1")])}
+<h3>What moved the value</h3>
+{bridge}
+<h3>Largest changes at public spreads</h3>
+<p>The loans with the most value at stake: large, long to maturity, or both.</p>
+{_movers_table(movers)}
+<p class="note">{count(len(held), True)} loans on non-accrual or due within three months ({money(h['held_fair_value_usd'] / 1e6, 1)}) are held at their reported marks.</p>
 
-<h3>Income and SOFR</h3>
-{legend([("Income yield", "--s1"), ("90-day average SOFR", "--s2")])}
-{income_chart}
-<p class="note">Income yield is a year's interest at each quarter end's coupons, over the book's value. Loans on non-accrual earn nothing.</p>
+<h2>Quarter by quarter</h2>
+<p>Each quarter starts from BXSL's marks, re-marks the loans to the next quarter end, and compares the result with BXSL's next marks.
+Only loans in both reports count; loans repaid or amended in between drop out. Changes are in points of par, weighted by par.</p>
+{quarter_chart}
+{legend([("BXSL's marks", "--s1"), ("At public spreads", "--s2")])}
+{quarter_table}
+<p class="note">Loan-specific is what is left of BXSL's change after pull to par, base rates and the share of the spread move it passes on.
+Errors are mean absolute differences from BXSL's next marks, in points a loan. The beta for each quarter's error is fitted on the other quarters only.</p>
 
-<h2>What moved the value</h2>
-<p>Every quarter, each loan is revalued one input at a time. Pull to par holds every input still and lets time pass. Then the
-Treasury curve and SOFR move to the new quarter end, then the high yield index spreads, then the borrower's own credit score. A
-move onto or off the recovery method is impairment. The lines add up to the total return. Summed over all {n_quarters} quarters:</p>
-{bridge_chart}
-{bridge_table}
+<h3>Where the changes came from</h3>
+{concentration}
+<h3>Largest loan-specific markdowns, {quarter_name(q['date1'].iloc[-1]) if len(q) else ''}</h3>
+{worst_table}
 
-<h2>The loans</h2>
-<p>The implied rating comes from leverage and interest coverage, scored against the BB, single-B and CCC indices. The margin is the
-discount margin. The premium is the margin at entry less the public spread for the same credit score that day: what the loan paid for
-being private. Holds are the fund's share of each loan.</p>
-<h3>At entry</h3>
-{entry_table}
-<h3>On {day(last)}</h3>
-{now_table}
-<p class="note">EV coverage is how many times a sale of the business would repay the facility, after any debt ranking ahead. Valued to
-shows which repayment date sets the price to worst.</p>
-<h3>Price of each loan, percent of par</h3>
-<div class="sparks">{spark_html}</div>
-<p class="note">Same scale for every loan. The dashed line is par; the first point is the price paid.</p>
-
-<h2>Inputs nobody can observe</h2>
-<p>Fair values like these are Level 3 in the accounting hierarchy: they rest on inputs that cannot be seen in a market. Funds disclose
-the main ones in their financial statements in this form. Values at {day(last)}.</p>
+<h2>Checking the calibration</h2>
+<p>BXSL reports the range and weighted average of the discount rates it uses for first lien loans valued by yield analysis.
+The calibrated yield of each loan here is the single rate that discounts its projected cash flows to its mark.</p>
 {level3_table}
-<p>How much the value depends on them:</p>
-{sens_table}
+<p class="note">BXSL's figures cover all its first lien loans valued by yield analysis, in every currency. The calibrated yields cover its
+performing first lien loans on SOFR in US dollars. The calibrated range shown is the 5th to the 95th percentile.</p>
 
-<h2>What quarter-end marks miss</h2>
-<p>Each pair of bars compares the book's value on the day high yield spreads were widest in the quarter with its value at the quarter
-end, both against the start of the quarter. Only loans held for the whole quarter count, on the borrower figures known at its start.</p>
-{stress_chart}
-<div class="legend-row"><span class="key"><i style="--c:var(--s2);border-top-width:8px"></i>Widest-spread day</span>
-<span class="key"><i style="--c:var(--s1);border-top-width:8px"></i>Quarter end</span></div>
-
-<h3>How much of the market to pass on</h3>
-<p>Beta is the share of a move in index spreads that goes into each discount margin. One passes on all of it; zero ignores the market
-and moves margins only for changes in the borrower. The book's quarterly return under each:</p>
-{legend([(f"Beta {b:g}", BETA_VARS.get(b, "--s4")) for b in smooth["beta"]])}
-{smooth_chart}
-{smooth_table}
+<h2>How much of the market to pass on</h2>
+<p>Mean absolute error against BXSL's next marks, in points a loan, averaged over the quarters, for a range of pass-through shares.</p>
+{beta_table}
 
 <h2>Method and limits</h2>
 <ul>
-<li>Each loan pays SOFR plus a spread every calendar quarter end, with a floor on SOFR, 1% a year amortization and call protection.
-Coupons already paid use the 90-day average SOFR on the payment date as a stand-in for SOFR compounded in arrears.</li>
-<li>Coupons still to come are projected from the Treasury curve, bootstrapped from constant maturity yields and shifted so its first
-month matches SOFR. SOFR swap rates would be better but are not free.</li>
-<li>Cash flows are discounted at the projected SOFR plus a discount margin, set at entry so the model gives back the price paid. After
-that the margin moves with the index spread for the borrower's entry credit score, times beta, plus the gap between its credit score
-now and at entry.</li>
-<li>The value is the lowest of holding to maturity and repaying early at the call price on any date the loan allows, since a borrower
-refinances when that is cheaper.</li>
-<li>A loan is impaired once a sale of the business at its EBITDA multiple, less 5% costs and any debt ranking ahead, would not repay the
-facility. It then stops paying interest and is valued at that recovery, discounted for a year.</li>
-<li>The loans and the borrowers' figures are made up. The market data is real. The ICE BofA spreads are not in this report or the
-repository: ICE does not allow them to be republished, so each run downloads them from FRED, which keeps three years of history.</li>
+<li>Loans: BXSL's first lien debt on SOFR in US dollars. Positions with the same issuer, maturity, spread and floor are one loan, and
+the price is fair value over par. The schedule does not give payment dates, amortization or call protection, so every loan pays quarterly
+on calendar quarter ends and repays at maturity.</li>
+<li>Calibration: the discount margin that prices each loan at its mark, with SOFR projected from the Treasury curve plus the gap
+between SOFR and one-month bills.</li>
+<li>Pricing to the stated maturity makes the loans more sensitive to spreads than they would be if repaid early, as most are.</li>
+<li>Public spreads are high yield bond spreads, not loan spreads. They stand in for the market for comparable credit.</li>
+<li>The value at public spreads covers the performing first lien loans only. It is not a forecast of BXSL's net asset value, which also
+moves with income, other investments, debt and distributions.</li>
 </ul>
 
 <h2>Sources</h2>
 <ul>
-<li>ICE BofA BB, Single-B, CCC &amp; Lower and US High Yield Index option-adjusted spreads, retrieved from FRED, Federal Reserve Bank of St. Louis.</li>
+<li>Blackstone Secured Lending Fund, Forms 10-Q and 10-K, consolidated schedules of investments and fair value notes for {esc(joined(filings))},
+inline XBRL from SEC EDGAR.</li>
+<li>ICE BofA {esc(index_name)} US High Yield Index option-adjusted spread, retrieved from FRED, Federal Reserve Bank of St. Louis. ICE does not
+allow the series to be republished, so this report shows only values worked out from it.</li>
 <li>Secured Overnight Financing Rate and 90-day average SOFR, Federal Reserve Bank of New York, retrieved from FRED.</li>
 <li>Market yield on US Treasury securities at constant maturity, 1 month to 7 years, Board of Governors of the Federal Reserve System, retrieved from FRED.</li>
 </ul>
-<p class="note">Generated by private-credit-valuation. CSV files of every table sit next to this report. The first loan was made on {day(first_entry)}.</p>
+<p class="note">Generated by private-credit-valuation. CSV files of every table sit next to this report.</p>
 </main>
 <div id="tip"></div>
 <script>{SCRIPT}</script>
@@ -693,139 +612,111 @@ repository: ICE does not allow them to be republished, so each run downloads the
 """
 
 
-def _book_table(book: pd.DataFrame) -> str:
+def _movers_table(movers: pd.DataFrame) -> str:
     view = pd.DataFrame({
-        "Loans": book["loans"], "Owed": book["par"], "Fair value": book["value"], "Percent of par": book["price"],
-        "Interest": book["interest"], "Return": book["return"], "Discount margin": book["dm"],
-        "Discount rate": book["discount_rate"], "Non-accrual": book["non_accrual"],
-    })
+        "Industry": movers["industry"],
+        "Par": movers["par"],
+        "Reported": movers["price"],
+        "At public spreads": movers["price_market"],
+        "Change": movers["usd"],
+    }, index=movers.index)
     return table_html(view, {
-        "Loans": lambda v: f"{int(v)}",
-        "Owed": lambda v: money(v),
-        "Fair value": lambda v: money(v),
-        "Percent of par": lambda v: num(v, 1),
-        "Interest": lambda v: money(v, 2),
-        "Return": lambda v: pct(v, 2),
-        "Discount margin": lambda v: bp(v),
-        "Discount rate": lambda v: pct(v, 2),
-        "Non-accrual": lambda v: f"{int(v)}",
-    }, "Quarter end")
-
-
-def _bridge_table(view: pd.DataFrame) -> str:
-    frame = pd.DataFrame({BRIDGE_NAMES[k]: view[k] for k in BRIDGE_LINES})
-    frame["Total"] = view["total"]
-    return table_html(frame, {c: (lambda v: money(v, 2, sign=True)) for c in frame.columns}, "Quarter")
-
-
-def _entry_table(view: pd.DataFrame) -> str:
-    frame = pd.DataFrame({
-        "Sector": view["sector"],
-        "Bought": view["entry_date"].map(lambda d: f"{d:%b %Y}"),
-        "Hold": view["hold"],
-        "Spread": view["spread"],
-        "Price paid": view["entry_price"],
-        "Rating": view["notch0"],
-        "Leverage": view["leverage0"],
-        "Coverage": view["coverage0"],
-        "Margin": view["dm0"],
-        "Premium": view["premium"],
-    })
-    return table_html(frame, {
-        "Sector": str,
-        "Bought": str,
-        "Hold": lambda v: money(v, 0),
-        "Spread": lambda v: bp(v),
-        "Price paid": lambda v: num(v, 2),
-        "Rating": str,
-        "Leverage": lambda v: times(v),
-        "Coverage": lambda v: times(v),
-        "Margin": lambda v: bp(v),
-        "Premium": lambda v: bp(v),
+        "Industry": str,
+        "Par": lambda v: money(v / 1e6, 1),
+        "Reported": lambda v: num(v, 2),
+        "At public spreads": lambda v: num(v, 2),
+        "Change": lambda v: money(v / 1e6, 1, True),
     }, "Borrower")
 
 
-def valued_to(text) -> str:
-    """Turns "call 2027-03-31" into "call Mar 2027" and leaves other labels as they are."""
-    if not isinstance(text, str):
-        return ""
-    if text.startswith("call ") and text != "call now":
-        return f"call {pd.Timestamp(text[5:]):%b %Y}"
-    return text
-
-
-def _now_table(view: pd.DataFrame) -> str:
-    frame = pd.DataFrame({
-        "Rating": view["notch"].fillna(""),
-        "Leverage": view["leverage"],
-        "Coverage": view["coverage"],
-        "EV coverage": view["ev_coverage"],
-        "Margin": view["dm"],
-        "Price": view["price"],
-        "Valued to": view["to"].map(valued_to),
-        "Value": view["value"],
-        "IRR": view["irr"],
-        "Status": [_status(row) for _, row in view.iterrows()],
+def _quarter_table(q: pd.DataFrame) -> str:
+    view = pd.DataFrame({
+        "Loans": q["loans"].astype(int),
+        "BXSL change": q["actual"],
+        "Pull to par": q["carry"],
+        "Base rates": q["rates"],
+        "Public spreads": q["spread_effect"],
+        "Loan-specific": q["loan_specific"],
+        "Error, no change": q["error_flat"],
+        "Error, fitted": q["error_loo"],
+        "Error, public spreads": q["error_full"],
     })
-    blank = lambda f: (lambda v: "" if v is None or (isinstance(v, float) and math.isnan(v)) else f(v))  # noqa: E731
-    return table_html(frame, {
-        "Rating": lambda v: v or "",
-        "Leverage": blank(times),
-        "Coverage": blank(times),
-        "EV coverage": blank(times),
-        "Margin": blank(bp),
-        "Price": lambda v: num(v, 1),
-        "Valued to": lambda v: v or "",
-        "Value": lambda v: money(v),
-        "IRR": lambda v: pct(v),
-        "Status": str,
+    view.index = [quarter_name(d) for d in q["date1"]]
+    two = lambda v: num(v, 2, True)
+    plain = lambda v: num(v, 2)
+    return table_html(view, {
+        "Loans": whole, "BXSL change": two, "Pull to par": two, "Base rates": two, "Public spreads": two,
+        "Loan-specific": two, "Error, no change": plain, "Error, fitted": plain, "Error, public spreads": plain,
+    }, "Quarter")
+
+
+def _concentration_table(q: pd.DataFrame) -> str:
+    view = pd.DataFrame({
+        "Median loan": q["median_change"],
+        "Loans down over 5 points": q["down_5"].astype(int),
+        "Loan-specific, all loans": q["loan_specific_usd"],
+        "Ten largest markdowns": q["worst10_usd"],
+        "New non-accruals": q["new_non_accrual"].astype(int),
+    })
+    view.index = [quarter_name(d) for d in q["date1"]]
+    return table_html(view, {
+        "Median loan": lambda v: num(v, 2, True),
+        "Loans down over 5 points": whole,
+        "Loan-specific, all loans": lambda v: money(v / 1e6, 1, True),
+        "Ten largest markdowns": lambda v: money(v / 1e6, 1, True),
+        "New non-accruals": whole,
+    }, "Quarter")
+
+
+def _worst_table(loans: pd.DataFrame) -> str:
+    if loans.empty:
+        return ""
+    w = loans.assign(usd=loans["par"] * loans["loan_specific"] / 100).nsmallest(10, "usd").set_index("issuer")
+    view = pd.DataFrame({
+        "Industry": w["industry"], "Mark before": w["price"], "Mark after": w["price1"],
+        "Non-accrual after": w["non_accrual1"].map({True: "yes", False: ""}), "Loan-specific": w["usd"],
+    }, index=w.index)
+    return table_html(view, {
+        "Industry": str, "Mark before": lambda v: num(v, 2), "Mark after": lambda v: num(v, 2),
+        "Non-accrual after": str, "Loan-specific": lambda v: money(v / 1e6, 1, True),
     }, "Borrower")
 
 
 def _level3_table(level3: pd.DataFrame) -> str:
-    rows = []
-    for _, row in level3.iterrows():
-        fmt = pct if row["input"] == "Discount rate" else times
-        rng = fmt(row["low"]) if fmt(row["low"]) == fmt(row["high"]) else f"{fmt(row['low'])} to {fmt(row['high'])}"
-        avg = fmt(row["average"])
-        rows.append({"Technique": row["technique"], "Loans": row["loans"], "Fair value": row["value"], "Input": row["input"], "Range": rng, "Weighted average": avg})
-    frame = pd.DataFrame(rows).set_index("Technique")
-    return table_html(frame, {"Loans": lambda v: f"{int(v)}", "Fair value": lambda v: money(v), "Input": str, "Range": str, "Weighted average": str}, "Technique")
-
-
-def _smooth_table(view: pd.DataFrame) -> str:
-    frame = pd.DataFrame({
-        "Volatility a year": view["volatility"],
-        "Worst quarter": view["worst_quarter"],
-        "When": view["worst_quarter_label"],
-        "Return, whole period": view["total_return"],
-        "IRR": view["irr"],
-        "Largest fall on a widest-spread day": view["worst_day_change"],
+    view = pd.DataFrame({
+        "Loans": level3["loans"].astype(int),
+        "Calibrated, average": level3["yield_average"],
+        "BXSL, weighted average": level3["bxsl_average"],
+        "Calibrated range": [f"{pct(a, 1)} to {pct(b, 1)}" for a, b in zip(level3["yield_low"], level3["yield_high"])],
+        "BXSL range": [f"{pct(a, 1)} to {pct(b, 1)}" for a, b in zip(level3["bxsl_low"], level3["bxsl_high"])],
     })
-    return table_html(frame, {
-        "Volatility a year": lambda v: pct(v, 2),
-        "Worst quarter": lambda v: pct(v, 2),
-        "When": str,
-        "Return, whole period": lambda v: pct(v, 1),
-        "IRR": lambda v: pct(v, 2),
-        "Largest fall on a widest-spread day": lambda v: pct(v, 1),
-    }, "Beta")
+    view.index = [day(d) for d in level3["date"]]
+    return table_html(view, {
+        "Loans": whole, "Calibrated, average": lambda v: pct(v, 2), "BXSL, weighted average": lambda v: pct(v, 2),
+        "Calibrated range": str, "BXSL range": str,
+    }, "Quarter end")
 
 
-def write_outputs(r: Results, smooth: pd.DataFrame, out: pathlib.Path) -> pathlib.Path:
-    """Writes report.html and the CSV files to out, and returns the report's path."""
+def _beta_table(betas: pd.DataFrame) -> str:
+    view = betas.copy()
+    view.index = ["No change" if np.isnan(b) else f"{b:.0%} of the spread move" for b in view["beta"]]
+    return table_html(view[["error"]].rename(columns={"error": "Mean absolute error"}), {"Mean absolute error": lambda v: num(v, 3)}, "Re-mark")
+
+
+def write_outputs(r: Results, out: pathlib.Path) -> pathlib.Path:
+    """Writes report.html, summary.json and the CSV files to out, and
+    returns the report's path. No column holds an ICE series."""
     out.mkdir(parents=True, exist_ok=True)
-    marks = r.marks.copy()
-    marks["rating"] = marks["score"].map(val.notch)
-    marks.to_csv(out / "marks.csv", index=False, float_format="%.6f", date_format="%Y-%m-%d")
-    r.bridge.to_csv(out / "bridge.csv", index=False, float_format="%.6f", date_format="%Y-%m-%d")
-    r.fund.to_csv(out / "fund_quarters.csv", index=False, float_format="%.6f", date_format="%Y-%m-%d")
-    r.cash.to_csv(out / "payments.csv", index=False, float_format="%.6f", date_format="%Y-%m-%d")
-    r.loans.to_csv(out / "loans.csv", index=False, float_format="%.6f", date_format="%Y-%m-%d")
-    r.stress.to_csv(out / "widest_spread_days.csv", index=False, float_format="%.6f", date_format="%Y-%m-%d")
-    r.level3.to_csv(out / "level3.csv", index=False, float_format="%.6f")
-    r.sensitivity.to_csv(out / "sensitivity.csv", index=False, float_format="%.6f")
-    smooth.drop(columns=["returns"]).to_csv(out / "beta.csv", index=False, float_format="%.6f")
+    keep = ["loan_id", "issuer", "industry", "par", "fair_value", "price", "dm0", "yield0", "duration0",
+            "price_carry", "price_rates", "price_market", "price_fit", "carry", "rates", "spread_effect"]
+    r.live.loans[keep].to_csv(out / "live_loans.csv", index=False, float_format="%.6f")
+    r.live.path.to_csv(out / "live_path.csv", float_format="%.6f", date_format="%Y-%m-%d")
+    r.backtest.loans.drop(columns=["book_fair_value"], errors="ignore").to_csv(out / "backtest_loans.csv", index=False, float_format="%.6f", date_format="%Y-%m-%d")
+    r.backtest.quarters.to_csv(out / "backtest_quarters.csv", index=False, float_format="%.6f", date_format="%Y-%m-%d")
+    r.backtest.betas.to_csv(out / "beta.csv", index=False, float_format="%.6f")
+    r.level3.to_csv(out / "level3.csv", index=False, float_format="%.6f", date_format="%Y-%m-%d")
+    h = headline(r)
+    (out / "summary.json").write_text(json.dumps(h, indent=2, default=float) + "\n", encoding="utf-8")
     path = out / "report.html"
-    path.write_text(render(r, smooth), encoding="utf-8")
+    path.write_text(render(r), encoding="utf-8")
     return path

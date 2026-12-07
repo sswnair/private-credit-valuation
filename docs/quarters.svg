@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="808" height="478" viewBox="0 0 808 478" role="img" aria-label="Change in BXSL's marks each quarter, and the change at public spreads, points of par">
+<style>
+text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+.title { font-size: 15px; font-weight: 600; fill: #0b0b0b; }
+.legend-text { font-size: 13px; fill: #52514e; }
+.chart text { font-size: 12px; }
+.chart .axis { fill: #52514e; }
+.chart .value { fill: #0b0b0b; }
+.chart .grid { stroke: #ecebe7; stroke-width: 1; }
+.chart .base { stroke: #c9c5b9; stroke-width: 1; }
+</style>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="24" y="38" class="title">Change in BXSL's marks each quarter, and the change at public spreads, points of par</text>
+<rect x="24.0" y="57" width="12" height="12" rx="3" fill="#2a78d6"/>
+<text x="42.0" y="67" class="legend-text">BXSL's marks</text>
+<rect x="152.8" y="57" width="12" height="12" rx="3" fill="#eb6834"/>
+<text x="170.8" y="67" class="legend-text">At public spreads</text>
+<svg x="24" y="76" width="760" height="382" viewBox="0 0 760 382" class="chart" overflow="visible">
+<line x1="137.2" x2="137.2" y1="6" y2="360" class="grid"/>
+<text x="137.2" y="376" class="axis" text-anchor="middle">−2.0</text>
+<line x1="264.3" x2="264.3" y1="6" y2="360" class="grid"/>
+<text x="264.3" y="376" class="axis" text-anchor="middle">−1.0</text>
+<line x1="391.4" x2="391.4" y1="6" y2="360" class="grid"/>
+<text x="391.4" y="376" class="axis" text-anchor="middle">0</text>
+<line x1="518.5" x2="518.5" y1="6" y2="360" class="grid"/>
+<text x="518.5" y="376" class="axis" text-anchor="middle">+1.0</text>
+<line x1="645.6" x2="645.6" y1="6" y2="360" class="grid"/>
+<text x="645.6" y="376" class="axis" text-anchor="middle">+2.0</text>
+<text x="70" y="30.0" class="axis" text-anchor="end">Q1 2025</text>
+<rect x="356.8" y="8" width="34.6" height="15" rx="3" fill="#2a78d6"/>
+<text x="351.8" y="20.0" class="value" text-anchor="end">−0.27</text>
+<rect x="122.8" y="28" width="268.7" height="15" rx="3" fill="#eb6834"/>
+<text x="117.8" y="40.0" class="value" text-anchor="end">−2.11</text>
+<text x="70" y="80.0" class="axis" text-anchor="end">Q2 2025</text>
+<rect x="375.5" y="58" width="15.9" height="15" rx="3" fill="#2a78d6"/>
+<text x="370.5" y="70.0" class="value" text-anchor="end">−0.13</text>
+<rect x="391.4" y="78" width="265.8" height="15" rx="3" fill="#eb6834"/>
+<text x="662.2" y="90.0" class="value" text-anchor="start">+2.09</text>
+<text x="70" y="130.0" class="axis" text-anchor="end">Q3 2025</text>
+<rect x="345.3" y="108" width="46.1" height="15" rx="3" fill="#2a78d6"/>
+<text x="340.3" y="120.0" class="value" text-anchor="end">−0.36</text>
+<rect x="391.4" y="128" width="105.6" height="15" rx="3" fill="#eb6834"/>
+<text x="502.1" y="140.0" class="value" text-anchor="start">+0.83</text>
+<text x="70" y="180.0" class="axis" text-anchor="end">Q4 2025</text>
+<rect x="359.2" y="158" width="32.2" height="15" rx="3" fill="#2a78d6"/>
+<text x="354.2" y="170.0" class="value" text-anchor="end">−0.25</text>
+<rect x="350.2" y="178" width="41.2" height="15" rx="3" fill="#eb6834"/>
+<text x="345.2" y="190.0" class="value" text-anchor="end">−0.32</text>
+<text x="70" y="230.0" class="axis" text-anchor="end">Q1 2026</text>
+<rect x="241.3" y="208" width="150.1" height="15" rx="3" fill="#2a78d6"/>
+<text x="236.3" y="220.0" class="value" text-anchor="end">−1.18</text>
+<rect x="195.2" y="228" width="196.2" height="15" rx="3" fill="#eb6834"/>
+<text x="190.2" y="240.0" class="value" text-anchor="end">−1.54</text>
+<text x="70" y="280.0" class="axis" text-anchor="end">Q2 2026</text>
+<rect x="268.1" y="258" width="123.3" height="15" rx="3" fill="#2a78d6"/>
+<text x="263.1" y="270.0" class="value" text-anchor="end">−0.97</text>
+<rect x="391.4" y="278" width="252.6" height="15" rx="3" fill="#eb6834"/>
+<text x="649.0" y="290.0" class="value" text-anchor="start">+1.99</text>
+<text x="70" y="330.0" class="axis" text-anchor="end">Q3 2026</text>
+<rect x="344.5" y="308" width="46.9" height="15" rx="3" fill="#2a78d6"/>
+<text x="339.5" y="320.0" class="value" text-anchor="end">−0.37</text>
+<rect x="372.5" y="328" width="18.9" height="15" rx="3" fill="#eb6834"/>
+<text x="367.5" y="340.0" class="value" text-anchor="end">−0.15</text>
+<line x1="391.4" x2="391.4" y1="6" y2="360" class="base"/>
+</svg></svg>

@@ -1,4 +1,6 @@
-"""Made-up market data for the tests, so they run without a download."""
+"""Made-up market data and schedules for the tests, so they run without a
+download. The numbers are for testing only: the real schedules are in
+data/bxsl and the real market data comes from FRED."""
 
 from __future__ import annotations
 
@@ -6,7 +8,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from private_credit.data import MARKET_COLUMNS, Dataset, load_book
+from private_credit.data import MARKET_COLUMNS
+from private_credit.sec import COLUMNS
 
 
 def flat_row(date="2024-03-31", rate=4.0, bb=2.0, b=3.0, ccc=8.0, hy=3.2, sofr=None, sofr_average=None) -> pd.Series:
@@ -66,12 +69,58 @@ def moving_market(start="2023-10-02", end="2026-10-23") -> pd.DataFrame:
     return frame[MARKET_COLUMNS]
 
 
+def schedule(date, loans: list[dict]) -> pd.DataFrame:
+    """A schedule of investments in the shape sec.read_schedule gives, from
+    loans described by issuer, spread, floor, maturity, par and price, with
+    non_accrual, section, reference and currency optional."""
+    date = pd.Timestamp(date)
+    rows = []
+    for i, loan in enumerate(loans):
+        price = loan.get("price", 100.0)
+        rows.append({
+            "date": date,
+            "position": f"{loan['issuer']} {i + 1}",
+            "issuer": loan["issuer"],
+            "section": loan.get("section", "First Lien Debt"),
+            "control": "non-controlled/non-affiliated",
+            "industry": loan.get("industry", "Software"),
+            "footnotes": "4 10",
+            "reference": loan.get("reference", "SOFR"),
+            "currency": loan.get("currency", "USD"),
+            "spread": loan["spread"],
+            "rate": np.nan,
+            "pik_rate": loan.get("pik_rate", 0.0),
+            "floor": loan.get("floor", 0.0075),
+            "acquired": pd.Timestamp("2024-01-15"),
+            "maturity": pd.Timestamp(loan["maturity"]),
+            "par": loan["par"],
+            "shares": np.nan,
+            "cost": loan["par"],
+            "fair_value": loan["par"] * price / 100,
+            "net_assets_share": np.nan,
+            "non_accrual": loan.get("non_accrual", False),
+            "unfunded": False,
+            "last_out": False,
+        })
+    return pd.DataFrame(rows, columns=COLUMNS)
+
+
+LOANS = [
+    {"issuer": "Alpha Software, Inc.", "spread": 0.0500, "maturity": "2029-06-30", "par": 100e6, "price": 99.0},
+    {"issuer": "Beta Health, LLC", "spread": 0.0575, "maturity": "2030-03-15", "par": 60e6, "price": 96.5},
+    {"issuer": "Gamma Logistics Corp.", "spread": 0.0450, "maturity": "2028-11-20", "par": 40e6, "price": 100.25},
+    {"issuer": "Delta Services, Inc.", "spread": 0.0650, "maturity": "2027-08-31", "par": 25e6, "price": 88.0},
+]
+
+
+def fund_table(dates) -> pd.DataFrame:
+    return pd.DataFrame({
+        "date": pd.to_datetime(list(dates)),
+        "net_assets": 5e9, "nav_per_share": 25.0, "fair_value": 1e10,
+        "l3_yield_min": 0.07, "l3_yield_max": 0.2, "l3_yield_average": 0.1,
+    })
+
+
 @pytest.fixture
 def market() -> pd.DataFrame:
     return moving_market()
-
-
-@pytest.fixture
-def book() -> Dataset:
-    loans, borrowers = load_book()
-    return Dataset(moving_market(), loans, borrowers)

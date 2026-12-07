@@ -1,14 +1,13 @@
 # Formulas and conventions
 
-Every formula the code uses, with its conventions and where it comes from. Rates are decimals unless a column says percent, prices are percent of the principal outstanding, and amounts are millions of US dollars.
+Every formula the code uses, with its conventions and where it comes from. Rates are decimals unless a column says percent, prices are percent of par, and amounts are US dollars.
 
 ## Day counts
 
 | What | Convention | Where |
 |---|---|---|
 | Curve time | actual days / 365 | `curve.years` |
-| Loan interest and forward rates | actual days / 360, the SOFR market convention | `curve.accrual` |
-| IRR | actual days / 365 | `pipeline.xirr` |
+| Loan interest, discounting and forward rates | actual days / 360, the SOFR market convention | `curve.accrual` |
 
 ## Treasury curve
 
@@ -34,117 +33,85 @@ SOFR swap rates would be the right curve for SOFR loans but are not free. The Tr
 
 b = SOFR - F(0, 30 days)
 
+## The loans
+
+BXSL's schedule of investments gives each position's reference rate, spread, floor (in a footnote), maturity, par, cost and fair value. The code keeps first lien debt on SOFR in US dollars with par and fair value above zero, and merges positions with the same issuer, maturity, spread and floor into one loan:
+
+price = 100 * sum of fair value / sum of par
+
+The schedule does not give payment dates, amortization or call protection. Every loan here pays interest on calendar quarter ends and all its principal at maturity. Interest paid in kind is treated as paid in cash.
+
 ## Coupons
 
-coupon = principal outstanding * (max(index, floor) + spread) * days / 360
+coupon = (max(index, floor) + spread) * days / 360, per unit of par
 
-| Coupon | Index |
+| Period | Index |
 |---|---|
-| Already paid | 90-day average SOFR published on the payment date, standing in for SOFR compounded in arrears over the quarter |
 | Still to come | F + b for the period |
-| Current, when valuing between payment dates | the 90-day average for the days gone and F + b for the days left, weighted by days |
+| Running on the valuation date | the 90-day average SOFR for the days gone and F + b for the days left, weighted by days |
 
-Payments fall on calendar quarter ends and at maturity. Amortization is `amort_pct` of the original principal a year, in four equal parts on each quarter end before maturity, with the rest due at maturity.
+The 90-day average SOFR stands in for SOFR compounded in arrears over the quarter.
 
 ## Yield method
 
-Discount factors are built period by period at the projected index plus the discount margin (DM), the usual discount margin convention for floating rate notes:
+Each cash flow is discounted period by period at the projected index plus the discount margin (DM), from the valuation date:
 
-DF_k = DF_k-1 / (1 + (F_k + b + DM) * tau_k)
+DF_k = DF_(k-1) / (1 + (F_k + b + DM) * tau_k),   tau_k = days from max(start, valuation date) to the period end / 360
 
-The first period runs from the valuation date. With the floor out of play, a loan valued on a payment date at DM equal to its spread is worth exactly par, which the tests check.
+value = sum of (coupon_k + principal_k) * DF_k
 
-**Price to worst.** The borrower may repay at the call price from each date in `call_schedule`, and does so when that costs it less than keeping the loan. The value is the lowest of:
+clean price = 100 * (value - accrued interest)
 
-- holding to maturity
-- repaying today, if the loan allows it: the call price
-- repaying on each later payment date it allows: the cash flows to that date, with the scheduled amortization at par and the rest of the principal at that date's call price
+BXSL reports fair value without accrued interest, so prices are clean. With DM equal to the spread and the floor out of play, a loan is worth exactly par on a payment date: each coupon is what the discounting takes off.
 
-**Clean price** = (dirty value - accrued interest) / principal outstanding * 100. Quarter-end valuations fall on payment dates, so accrued interest is zero there.
+## Calibration
 
-**Floors** are valued at their intrinsic value on the forward curve. This understates them when SOFR is near the floor. SOFR stays far above every floor in this book.
+DM0 is the discount margin at which the clean price equals BXSL's mark on the schedule date. The price falls as the DM rises, so DM0 is found by bisection between -5% and 300%, 60 halvings.
 
-## Calibration and the discount margin over time
+The calibrated yield is the single discount rate y that gives the same price:
 
-At entry, DM0 is solved with Brent's method so that the model gives back the price paid. The transaction is taken as fair value on its date, as ASC 820 and IFRS 13 expect.
+DF_k = DF_(k-1) / (1 + y * tau_k)
 
-After entry:
+It is the figure BXSL reports as the discount rate for loans valued by yield analysis, in its Level 3 inputs table.
 
-DM_t = DM0 + beta * [S(score0, t) - S(score0, entry)] + [S(score_t, t) - S(score0, t)]
+## Re-marking
 
-- S(score, t) is the public high yield spread for a credit score on day t (below).
-- The first bracket is the market: how far spreads for a borrower of the entry credit quality have moved since entry. Beta (default 1) is the share passed on.
-- The second bracket is the credit: the gap between the spread for the borrower's credit score now and at entry, at today's spreads.
+DM_t = DM0 + beta * (S_t - S_0)
 
-The premium at entry, DM0 - S(score0, entry), is what the loan pays over public bonds of the same implied rating. The method keeps it fixed.
+S is the option-adjusted spread of the ICE BofA single-B US High Yield Index (or the BB, CCC and lower, or whole index with `--index`). The change in price from the schedule date t0 to day t splits into three steps:
 
-## Credit score and implied rating
+| Step | Price at t with |
+|---|---|
+| Pull to par | the curve, SOFR and DM0 of t0 |
+| Base rates | the curve and SOFR of t, DM0 |
+| Spreads | the curve and SOFR of t, DM0 + (S_t - S_0) |
 
-leverage = net debt / LTM EBITDA
+Each line is the change from the step before. The spreads line is priced at full pass-through and scaled by beta for any other share; over a quarter the DM moves by well under a point, where price is close to linear in the DM.
 
-interest coverage = LTM EBITDA / (net debt * (max(90-day average SOFR, floor) + spread))
+Spread duration is the price change for a 1 percentage point fall in the DM, from a 1bp move each way.
 
-Interest uses the loan's own coupon as a stand-in for the borrower's cost of debt.
+## Backtest
 
-| Score | Index | Leverage | Coverage |
-|---|---|---|---|
-| 0 | ICE BofA BB | 3.5x | 3.0x |
-| 1 | ICE BofA Single-B | 5.5x | 1.75x |
-| 2 | ICE BofA CCC & Lower | 7.5x | 1.1x |
+For each pair of quarter ends no more than 100 days apart, the performing loans at t0 are matched by loan key (issuer, maturity, spread, floor) to BXSL's marks at t1. Loans repaid or amended in between drop out.
 
-Each metric maps to a score linearly between the anchors and is capped at 0 and 2. The credit score is the average of the two. S(score) interpolates the three index spreads in logs, so a score of 1.5 gets the geometric mean of the single-B and CCC spreads. The implied rating shown in the report is the score in thirds: BB, BB-, B+, B, B-, CCC+, CCC.
+actual = price at t1 - price at t0
 
-## Recovery method
+loan-specific = actual - pull to par - base rates - beta * spreads
 
-enterprise value = LTM EBITDA * ev_multiple * (1 - 5% sale costs)
+beta = sum(w * x * y) / sum(w * x^2),   x = spreads, y = actual - pull to par - base rates
 
-EV coverage = (enterprise value - senior_ahead) / (facility * share of principal outstanding)
+w is each loan's par as a share of its quarter's matched par, so every quarter carries the same total weight. Beta is held between 0 and 1. Each quarter's errors also use a beta fitted on the other quarters only, so they are out of sample. Errors are par-weighted mean absolute differences from BXSL's next marks, in points.
 
-A loan is impaired when EV coverage is below 1. From then on it is on non-accrual: payments due are missed, the interest is lost and the principal stays outstanding. Its value is
+## Live re-mark
 
-price = 100 * EV coverage * exp(-(SOFR + DM) * 1 year)
+The latest quarter's performing loans are re-marked every business day from the quarter end to the last day on which every FRED series has published, at full pass-through and at the fitted beta. Loans on non-accrual, and loans due within 92 days, are held at their marks.
 
-the recovery from a sale today, discounted for the year a sale or restructuring takes.
+change in value = sum of par * (price at t - price at t0) / 100
 
-## The bridge
-
-For each loan over each quarter, from t0 (the previous quarter end, or the entry date for a loan bought in the quarter) to t1:
-
-| Line | Revalue at t1 with | Equals |
-|---|---|---|
-| Pull to par | t0's yields by tenor, SOFR, index spreads and DM | V_A + principal paid - V0 |
-| Base rates | t1's yields and SOFR | V_B - V_A |
-| Market spreads | t1's index spreads at the t0 credit score | V_C - V_B |
-| Credit | the t1 credit score | V_D - V_C |
-| Impairment | the recovery method, if the loan is impaired at t1 | V1 - V_D |
-| Income | | interest paid in the quarter |
-| Repayments | for a loan repaid in the quarter | proceeds - V0 |
-
-V0 is the value at t0, or the price paid. The lines add up to V1 + interest + principal - V0, which the tests check. While a loan stays impaired, any change in its recovery value is credit. A loan that leaves the recovery method puts its whole change in impairment.
-
-## Fund returns
-
-Modified Dietz by quarter, on the loans held in the quarter:
-
-R = (V1 - V0 - F) / (V0 + sum of w_i F_i)
-
-F_i are flows into the book (purchases positive; interest, principal and repayments negative) and w_i the share of the quarter left after each. Quarterly returns are linked by multiplying (1 + R). The IRR solves sum of CF_i / (1 + r)^(days_i / 365) = 0 over every purchase, payment and the final fair value.
-
-Income yield = a year of interest at each quarter end's coupons on the loans that are paying / fair value of the book.
-
-Volatility = standard deviation of quarterly returns after the first quarter * 2, to annualize.
-
-## Widest-spread days
-
-For each quarter, the day the ICE BofA US High Yield Index spread was widest. Loans held for the whole quarter are revalued on that day with its market data, the discount margin moved with the market, and the borrower figures known at the start of the quarter. The change is measured against their values at the start of the quarter, as is the change to the quarter end.
-
-## Level 3 disclosure and sensitivity
-
-As in the fair value notes of a fund's financial statements: for the yield method, the discount rate (SOFR plus DM) as a range and a fair value weighted average; for the recovery method, the EBITDA multiple. Sensitivities move every discount margin by 50 basis points, and every recovery multiple by half a turn.
+per share = change in value / (net assets / NAV per share), both from the latest filing
 
 ## Sources
 
-- ICE BofA BB US High Yield Index (BAMLH0A1HYBB), Single-B (BAMLH0A2HYB), CCC & Lower (BAMLH0A3HYC) and US High Yield Index (BAMLH0A0HYM2) option-adjusted spreads, ICE Data Indices, LLC, retrieved from FRED, Federal Reserve Bank of St. Louis.
-- Secured Overnight Financing Rate (SOFR) and 90-day average SOFR (SOFR90DAYAVG), Federal Reserve Bank of New York, retrieved from FRED.
-- Market yield on US Treasury securities at constant maturity, 1 month to 7 years (DGS1MO to DGS7), Board of Governors of the Federal Reserve System, retrieved from FRED.
-- FASB ASC 820 and IFRS 13, Fair Value Measurement.
+- Blackstone Secured Lending Fund, Forms 10-Q and 10-K, schedules of investments and fair value notes, SEC EDGAR.
+- US Treasury yields at constant maturity (Board of Governors, H.15), SOFR and 90-day average SOFR (Federal Reserve Bank of New York), and the ICE BofA US High Yield Index option-adjusted spreads (ICE Data Indices), all from FRED.
+- FASB ASC 820, Fair Value Measurement: the yield method and calibration to the transaction or last mark.
