@@ -20,6 +20,8 @@ private-credit run
 
 `download` saves 14 FRED series to `data/cache/`. `run` re-marks the loans in `data/bxsl/` and writes `output/report.html`, `output/summary.json` and the CSV files behind the report. Options for `run`: `--index` (the ICE BofA index whose spread moves the loans: `BB`, `B`, `CCC` or `HY`, default `B`), `--schedules`, `--cache`, `--out` and `--refresh`.
 
+FRED's graph download sometimes stops answering programs; in December 2026 it stopped answering GitHub's servers. FRED's API doesn't, and a key is free from [fredaccount.stlouisfed.org](https://fredaccount.stlouisfed.org/apikeys). With the key in `FRED_API_KEY`, `download` uses the API and falls back to the graph download. Every request gets three tries, and nothing is cached unless it reads as a FRED file.
+
 The schedules in `data/bxsl/` were read from BXSL's filings for December 31, 2024 to September 30, 2026. To read the latest filings again:
 
 ```bash
@@ -85,7 +87,7 @@ The live site reruns this every weekday evening.
 pytest
 ```
 
-57 tests, offline. The parser is tested on real rows of BXSL's September 30, 2026 10-Q, cut down to a few positions (`tests/fixtures/bxsl_sample.htm`). The valuation tests work the arithmetic by hand: a floating rate loan worth exactly par at a discount margin equal to its spread, and a two-quarter loan priced by hand. The array pricer is checked against the loan-by-loan one, and the backtest recovers a pass-through built into made-up marks. A full run on made-up market data checks that no ICE series reaches the outputs.
+64 tests, offline. The parser is tested on real rows of BXSL's September 30, 2026 10-Q, cut down to a few positions (`tests/fixtures/bxsl_sample.htm`). The valuation tests work the arithmetic by hand: a floating rate loan worth exactly par at a discount margin equal to its spread, and a two-quarter loan priced by hand. The array pricer is checked against the loan-by-loan one, and the backtest recovers a pass-through built into made-up marks. A full run on made-up market data checks that no ICE series reaches the outputs. The downloads are tested for the API and the graph download, the fallback between them, the tries, and the key staying out of every message.
 
 ---
 
